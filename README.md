@@ -114,7 +114,7 @@ git --version
 Navegue até o diretório onde deseja armazenar o projeto e execute:
 
 ```bash
-git clone [https://github.com/heitorccf/librasign.git](https://github.com/heitorccf/librasign.git)
+git clone https://github.com/heitorccf/librasign.git
 ```
 
 Entre no diretório recém-criado com:
