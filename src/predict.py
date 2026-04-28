@@ -20,9 +20,11 @@ from camera import (
     read_frame_with_retry,
 )
 from features import (
+    DEFAULT_TARGET_HAND,
     FEATURE_VERSION,
     extract_landmark_features,
     normalize_landmarks,
+    swap_handedness_label,
 )
 
 if hasattr(cv2, "setLogLevel"):
@@ -113,6 +115,17 @@ def parse_args():
         help="Complexidade do MediaPipe Hands.",
     )
     parser.add_argument(
+        "--target-hand",
+        choices=("Left", "Right", "none"),
+        default=DEFAULT_TARGET_HAND,
+        help="Mão usada como referência do modelo. Use 'none' para desativar.",
+    )
+    parser.add_argument(
+        "--swap-handedness-labels",
+        action="store_true",
+        help="Inverte Left/Right caso a câmera reporte a mão ao contrário.",
+    )
+    parser.add_argument(
         "--draw-landmarks", action=argparse.BooleanOptionalAction, default=True
     )
     parser.add_argument(
@@ -123,6 +136,7 @@ def parse_args():
 
 def main():
     args = parse_args()
+    target_hand = None if args.target_hand == "none" else args.target_hand
 
     if args.list_cameras:
         rows = list_camera_candidates(
@@ -212,7 +226,14 @@ def main():
             coords_raw = np.array(
                 [[lm.x, lm.y, lm.z] for lm in hand_landmarks.landmark]
             ).flatten()
-            probabilities = predictor.predict_proba(coords_raw)
+            handedness = detected_handedness(result)
+            if args.swap_handedness_labels:
+                handedness = swap_handedness_label(handedness)
+            probabilities = predictor.predict_proba(
+                coords_raw,
+                handedness=handedness,
+                target_hand=target_hand,
+            )
             probability_history.append(probabilities)
         else:
             probability_history.clear()
@@ -306,11 +327,24 @@ class Predictor:
         self.feature_version = feature_version
         self.legacy_scaler = legacy_scaler
 
-    def predict_proba(self, raw_landmarks):
+    def predict_proba(
+        self,
+        raw_landmarks,
+        handedness=None,
+        target_hand=DEFAULT_TARGET_HAND,
+    ):
         if self.feature_version == FEATURE_VERSION:
-            features = extract_landmark_features(raw_landmarks).reshape(1, -1)
+            features = extract_landmark_features(
+                raw_landmarks,
+                handedness=handedness,
+                target_hand=target_hand,
+            ).reshape(1, -1)
         else:
-            normalized = normalize_landmarks(raw_landmarks).reshape(1, -1)
+            normalized = normalize_landmarks(
+                raw_landmarks,
+                handedness=handedness,
+                target_hand=target_hand,
+            ).reshape(1, -1)
             features = self.legacy_scaler.transform(normalized)
 
         probabilities = self.model.predict_proba(features)[0].astype(
@@ -368,6 +402,12 @@ def remove_ignored_classes(probabilities, class_names):
     if total > 0:
         probabilities /= total
     return probabilities
+
+
+def detected_handedness(result):
+    if not result.multi_handedness:
+        return None
+    return result.multi_handedness[0].classification[0].label
 
 
 def smooth_prediction(probability_history, class_names, threshold):

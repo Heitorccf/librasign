@@ -19,7 +19,7 @@ from camera import (
     print_camera_candidates,
     read_frame_with_retry,
 )
-from features import normalize_landmarks
+from features import DEFAULT_TARGET_HAND, normalize_landmarks, swap_handedness_label
 
 if hasattr(cv2, "setLogLevel"):
     cv2.setLogLevel(0)
@@ -101,10 +101,22 @@ def parse_args():
         default=6,
         help="Maior índice testado por --list-cameras.",
     )
+    parser.add_argument(
+        "--target-hand",
+        choices=("Left", "Right", "none"),
+        default=DEFAULT_TARGET_HAND,
+        help="Mão usada como referência para medir diversidade das amostras.",
+    )
+    parser.add_argument(
+        "--swap-handedness-labels",
+        action="store_true",
+        help="Inverte Left/Right caso a câmera reporte a mão ao contrário.",
+    )
     return parser.parse_args()
 
 
 args = parse_args()
+target_hand = None if args.target_hand == "none" else args.target_hand
 if args.list_cameras:
     rows = list_camera_candidates(
         max_index=args.max_camera_index,
@@ -187,13 +199,25 @@ while True:
     if results.multi_hand_landmarks:
         hand_landmarks = results.multi_hand_landmarks[0]
         mp_drawing.draw_landmarks(frame, hand_landmarks, mp.solutions.hands.HAND_CONNECTIONS)
+        handedness = "unknown"
+        handedness_score = 0.0
+        if results.multi_handedness:
+            classification = results.multi_handedness[0].classification[0]
+            handedness = classification.label
+            handedness_score = classification.score
+        if args.swap_handedness_labels:
+            handedness = swap_handedness_label(handedness)
 
         if is_capturing and current_label and capture_count < CAPTURE_LIMIT:
             now = time.monotonic()
             enough_time = (now - last_capture_time) >= SAMPLE_INTERVAL_SECONDS
 
             coords = np.array([[lm.x, lm.y, lm.z] for lm in hand_landmarks.landmark]).flatten()
-            normalized = normalize_landmarks(coords)
+            normalized = normalize_landmarks(
+                coords,
+                handedness=handedness,
+                target_hand=target_hand,
+            )
             previous = last_saved_normalized_by_label.get(current_label)
             enough_motion = previous is None or np.linalg.norm(normalized - previous) >= MIN_DIVERSITY_DELTA
 
@@ -207,13 +231,6 @@ while True:
                     with csv_path.open("a", newline="") as f:
                         writer = csv.writer(f)
                         writer.writerow(coords)
-
-                    handedness = "unknown"
-                    handedness_score = 0.0
-                    if results.multi_handedness:
-                        classification = results.multi_handedness[0].classification[0]
-                        handedness = classification.label
-                        handedness_score = classification.score
 
                     append_metadata(
                         {
