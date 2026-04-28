@@ -18,6 +18,7 @@ from sklearn.preprocessing import LabelEncoder, StandardScaler
 from sklearn.svm import SVC
 
 from features import (
+    DEFAULT_TARGET_HAND,
     FEATURE_VERSION,
     RAW_FEATURE_COUNT,
     augment_normalized_landmarks,
@@ -70,11 +71,18 @@ def parse_args():
         default=[],
         help="Rótulo a ignorar. Pode ser usado múltiplas vezes.",
     )
+    parser.add_argument(
+        "--target-hand",
+        choices=("Left", "Right", "none"),
+        default=DEFAULT_TARGET_HAND,
+        help="Mão usada como referência. Amostras da outra mão são espelhadas.",
+    )
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
+    target_hand = None if args.target_hand == "none" else args.target_hand
     ignored_labels = {label.lower() for label in DEFAULT_IGNORED_LABELS}
     ignored_labels.update(label.lower() for label in args.ignore_label)
 
@@ -85,7 +93,10 @@ def main():
             "Nenhum dataset encontrado. Capture dados com src/capture.py ou use --use-kaggle."
         )
 
-    X_raw, y_raw, groups, dataset_summary = load_datasets(datasets, ignored_labels)
+    X_raw, y_raw, groups, handedness_raw, dataset_summary = load_datasets(
+        datasets,
+        ignored_labels,
+    )
     if len(X_raw) == 0:
         raise ValueError("Nenhuma amostra válida foi carregada após aplicar os filtros.")
 
@@ -106,7 +117,11 @@ def main():
         raise ValueError("Cada classe precisa ter ao menos 2 amostras para validação cruzada.")
 
     print("[INFO] Normalizando landmarks e extraindo features geométricas")
-    X_normalized = normalize_landmarks(X_raw)
+    X_normalized = normalize_landmarks(
+        X_raw,
+        handedness=handedness_raw,
+        target_hand=target_hand,
+    )
     groups = np.asarray(groups)
 
     model_names = ("mlp", "logistic", "extra_trees") if args.model == "auto" else (args.model,)
@@ -166,6 +181,7 @@ def main():
         "classes": class_names,
         "feature_version": FEATURE_VERSION,
         "selected_model": best_name,
+        "target_hand": target_hand,
     }
 
     with (models_dir / "model.pkl").open("wb") as f:
@@ -191,6 +207,7 @@ def main():
         "selected_model": best_name,
         "split_strategy": split_strategy,
         "ignored_labels": sorted(ignored_labels),
+        "target_hand": target_hand,
         "dataset": dataset_summary,
         "class_counts": dict(sorted(class_counts.items())),
         "models": results,
@@ -239,6 +256,7 @@ def load_datasets(datasets, ignored_labels):
     all_X = []
     all_y = []
     all_groups = []
+    all_handedness = []
     summary = {}
 
     for source_name, data_dir in datasets:
@@ -262,12 +280,15 @@ def load_datasets(datasets, ignored_labels):
             source_count += len(values)
 
             for row_index in original_indexes:
-                group_id = metadata.get((label, int(row_index)))
+                metadata_row = metadata.get((label, int(row_index)), {})
+                group_id = metadata_row.get("group_id")
+                handedness = metadata_row.get("handedness", "unknown")
                 if group_id is None:
                     group_id = f"{source_name}:{label}:row-{int(row_index)}"
                 else:
                     group_id = f"{source_name}:{group_id}"
                 all_groups.append(group_id)
+                all_handedness.append(handedness)
 
         summary[source_name] = {
             "path": os.fspath(data_dir),
@@ -275,9 +296,15 @@ def load_datasets(datasets, ignored_labels):
         }
 
     if not all_X:
-        return np.empty((0, RAW_FEATURE_COUNT)), [], [], summary
+        return np.empty((0, RAW_FEATURE_COUNT)), [], [], [], summary
 
-    return np.vstack(all_X), np.asarray(all_y), np.asarray(all_groups), summary
+    return (
+        np.vstack(all_X),
+        np.asarray(all_y),
+        np.asarray(all_groups),
+        np.asarray(all_handedness),
+        summary,
+    )
 
 
 def read_landmark_csv(path):
@@ -310,13 +337,17 @@ def load_metadata(data_dir):
             print(f"[AVISO] Não foi possível ler metadados {path}: {exc}")
             continue
 
-        required = {"label", "row_index", "group_id"}
+        required = {"label", "row_index"}
         if not required.issubset(df.columns):
             continue
 
         for row in df.itertuples(index=False):
             try:
-                metadata[(str(row.label), int(row.row_index))] = str(row.group_id)
+                row_dict = row._asdict()
+                metadata[(str(row.label), int(row.row_index))] = {
+                    "group_id": row_dict.get("group_id"),
+                    "handedness": row_dict.get("handedness", "unknown"),
+                }
             except (TypeError, ValueError):
                 continue
 

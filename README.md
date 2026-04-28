@@ -32,7 +32,7 @@ A arquitetura compreende três módulos principais:
 
 1.  **Módulo de Captura:** Utiliza a biblioteca MediaPipe do Google para acessar a câmera e realizar a detecção em tempo real das mãos. Para cada frame capturado, o MediaPipe identifica vinte e um pontos de referência anatômicos na mão detectada, extraindo suas coordenadas tridimensionais no espaço normalizado. Estes dados geométricos são persistidos em arquivos CSV organizados por classe.
 
-2.  **Módulo de Treinamento:** Implementa o pipeline completo de aprendizado supervisionado. Após carregar o dataset de landmarks, aplica transformação de normalização geométrica que torna os dados invariantes à posição absoluta da mão e à escala. Em seguida, extrai características geométricas adicionais, incluindo distâncias entre landmarks e ângulos articulares. Os dados são padronizados utilizando `StandardScaler`. O modelo padrão é um Perceptron Multicamadas com duas camadas ocultas contendo 128 e 64 neurônios, treinado através do algoritmo de retropropagação com parada antecipada. A avaliação do desempenho é conduzida através de validação cruzada estratificada, usando grupos de captura quando os metadados estão disponíveis.
+2.  **Módulo de Treinamento:** Implementa o pipeline completo de aprendizado supervisionado. Após carregar o dataset de landmarks, aplica transformação de normalização geométrica que torna os dados invariantes à posição absoluta da mão e à escala. Quando metadados de lateralidade estão disponíveis, amostras da mão oposta são espelhadas para o mesmo referencial geométrico da mão-alvo, por padrão a esquerda. Em seguida, extrai características geométricas adicionais, incluindo distâncias entre landmarks e ângulos articulares. Os dados são padronizados utilizando `StandardScaler`. O modelo padrão é um Perceptron Multicamadas com duas camadas ocultas contendo 128 e 64 neurônios, treinado através do algoritmo de retropropagação com parada antecipada. A avaliação do desempenho é conduzida através de validação cruzada estratificada, usando grupos de captura quando os metadados estão disponíveis.
 
 3.  **Módulo de Predição:** Carrega os artefatos persistidos, inicializa a captura de vídeo e processa cada frame. Para cada detecção de mão, as coordenadas dos landmarks são extraídas, normalizadas e transformadas exatamente da mesma forma que durante o treinamento. O sistema implementa suavização temporal das probabilidades sobre os últimos dez frames e mecanismo de confirmação temporal que exige que uma letra permaneça estável por dois segundos antes de ser adicionada à frase em construção.
 
@@ -42,7 +42,7 @@ A arquitetura compreende três módulos principais:
 
 O sistema captura continuamente frames da câmera do dispositivo. Cada frame é processado pelo modelo de detecção de mãos do MediaPipe, que identifica a presença e localização de mãos na imagem. O MediaPipe identifica vinte e um pontos anatômicos na mão detectada, cada landmark representado por suas coordenadas tridimensionais.
 
-Os landmarks brutos são transformados através de normalização geométrica, com todos os pontos transladados para que o pulso fique na origem e escalonados pela distância entre o pulso e a base do dedo médio. A partir dos pontos normalizados, o sistema extrai coordenadas relativas, distâncias entre landmarks e ângulos articulares. O vetor de características é padronizado utilizando o `StandardScaler` treinado e propagado através do classificador, com a camada de saída produzindo probabilidades para cada classe.
+Os landmarks brutos são transformados através de normalização geométrica, com todos os pontos transladados para que o pulso fique na origem e escalonados pela distância entre o pulso e a base do dedo médio. Se a mão detectada for diferente da mão-alvo do modelo, o eixo horizontal dos landmarks é espelhado antes da extração de características, permitindo usar mão esquerda e direita com o mesmo classificador. A partir dos pontos normalizados, o sistema extrai coordenadas relativas, distâncias entre landmarks e ângulos articulares. O vetor de características é padronizado utilizando o `StandardScaler` treinado e propagado através do classificador, com a camada de saída produzindo probabilidades para cada classe.
 
 Para reduzir oscilações, o sistema aplica suavização temporal sobre as probabilidades das últimas dez predições. Uma letra só é confirmada se permanecer como predição predominante por dois segundos consecutivos. O sistema renderiza sobre o vídeo os landmarks detectados, a letra reconhecida, uma barra de progresso para confirmação e, na parte inferior, a sentença formada pelas letras confirmadas.
 
@@ -221,6 +221,12 @@ No Linux, algumas webcams aparecem em mais de um índice. Use o índice marcado 
 
 Posicione sua mão no campo de visão da câmera contra um fundo relativamente uniforme. Forme a configuração de mão correspondente a uma letra do alfabeto manual e mantenha a posição estável. Uma barra de progresso verde indicará o tempo para confirmação do gesto. Após dois segundos, a letra será confirmada e adicionada à frase na parte inferior da tela.
 
+O modelo usa a mão esquerda como referencial geométrico por padrão. Quando o MediaPipe detecta mão direita, o sistema espelha os landmarks antes da predição. Se sua câmera reportar `Left` e `Right` invertidos, execute:
+
+```bash
+python src/predict.py --swap-handedness-labels
+```
+
 Os controles do teclado são:
 
   * Tecla **ESC** para encerrar a aplicação.
@@ -236,6 +242,12 @@ python src/capture.py
 ```
 
 O sistema abrirá uma janela de vídeo usando a câmera externa por padrão, índice `1`, e aguardará comandos. Para capturar com outra câmera, use `python src/capture.py --camera 2`. Para listar os índices disponíveis na captura, use `python src/capture.py --list-cameras`.
+
+A captura também registra a lateralidade detectada pelo MediaPipe em `data/landmarks_metadata.csv`. Se a câmera reportar a mão invertida durante a captura, use:
+
+```bash
+python src/capture.py --swap-handedness-labels
+```
 
 Pressione a tecla da letra que deseja capturar. A captura iniciará automaticamente quando uma mão for detectada. Forme o gesto da letra escolhida e mova levemente a mão para criar variabilidade nos dados. O sistema capturará até mil amostras por letra, salvando os landmarks no diretório `data/landmarks` em arquivos CSV. Os metadados de captura são salvos separadamente em `data/landmarks_metadata.csv`, permitindo validação por grupos durante o treinamento.
 
@@ -269,6 +281,10 @@ python src/train.py --model auto
 
 # Aplicar aumento de dados leve durante o treino
 python src/train.py --augment-copies 1
+
+# Alterar ou desativar a mão de referência geométrica
+python src/train.py --target-hand Left
+python src/train.py --target-hand none
 ```
 
 Os principais artefatos gerados são `models/model.pkl`, `models/classes.npy`, `models/metrics.json`, `models/classification_report.txt`, `models/classification_report.json`, `models/confusion_matrix.npy` e `models/confusion_matrix_normalized.npy`.
