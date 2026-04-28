@@ -2,6 +2,7 @@ venv/
 .venv/
 env/
 ENV/
+.cache/
 
 __pycache__/
 *.py[cod]
@@ -20,6 +21,7 @@ pip-delete-this-directory.txt
 
 .idea/
 .vscode/
+.codex
 *.swp
 *.swo
 
